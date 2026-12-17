@@ -291,6 +291,7 @@ body.filling .overlay{cursor:default}
         <p class="empty">לחצו על שדה בטופס והקלידו, בעברית או בכל שפה אחרת. <kbd>Tab</kbd> או <kbd>Enter</kbd> עוברים לשדה הבא, <kbd>רווח</kbd> מסמן תיבת סימון.</p>
         <div class="progress"><div class="bar"><i id="fillBar"></i></div><span id="fillCount"></span></div>
         <label class="fld chk wide"><input type="checkbox" id="optFlatten"> קובץ סופי: הטקסט יוטבע בדף והשדות לא יהיו ניתנים לעריכה</label>
+        <p class="empty">בלי סימון "קובץ סופי", אפשר לפתוח את הקובץ שהורדתם כאן שוב ולהמשיך למלא.</p>
         <div class="row">
           <button class="btn ghost sm" id="btnClearValues">ניקוי הערכים</button>
         </div>
@@ -1253,7 +1254,8 @@ body.filling .overlay{cursor:default}
       else box.appendChild(content);
       const row = document.createElement('div'); row.className = 'row';
       const close = (v) => { back.remove(); document.removeEventListener('keydown', onKey, true); resolve(v); };
-      const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(buttons[buttons.length - 1].value); } };
+      const escVal = (buttons.find((b) => b.esc) || buttons[buttons.length - 1]).value;
+      const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(escVal); } };
       for (const b of buttons) {
         const el = document.createElement('button');
         el.className = 'btn ' + (b.cls || ''); el.textContent = b.label;
@@ -1261,7 +1263,7 @@ body.filling .overlay{cursor:default}
         row.appendChild(el);
       }
       box.appendChild(row); back.appendChild(box); document.body.appendChild(back);
-      back.addEventListener('pointerdown', (e) => { if (e.target === back) close(buttons[buttons.length - 1].value); });
+      back.addEventListener('pointerdown', (e) => { if (e.target === back) close(escVal); });
       document.addEventListener('keydown', onKey, true);
       row.querySelector('button').focus();
     });
@@ -1286,6 +1288,7 @@ body.filling .overlay{cursor:default}
   });
 
   async function loadFile(file) {
+    saveProgress();
     if (state.fields.length && state.bytes) {
       const ok = await modal('לפתוח קובץ חדש? השינויים בקובץ הנוכחי לא נשמרו.', [
         { label: 'פתיחה', value: true, cls: 'primary' }, { label: 'ביטול', value: false, cls: 'ghost' }]);
@@ -1304,6 +1307,7 @@ body.filling .overlay{cursor:default}
         return;
       }
       Object.assign(state, { bytes: buf, pdf, fileName: file.name, fields: [], undo: [], redo: [], sel: null, zoom: 1, pages: [], importedNames: [], otherFields: 0 });
+      savedSnap = null;
       const annots = [];
       for (let i = 1; i <= pdf.numPages; i++) {
         const page = await pdf.getPage(i);
@@ -1318,7 +1322,16 @@ body.filling .overlay{cursor:default}
       await renderAllPages();
       const tips = await readTooltips(buf, annots);
       const imported = importExisting(annots, tips);
-      if (imported) {
+      const saved = readProgress();
+      if (saved) busy();
+      if (saved && await modal(`יש התקדמות שמורה לטופס הזה מ-${new Date(saved.t).toLocaleString('he-IL')}. להמשיך מאיפה שהפסקתם?`, [
+        { label: 'המשך מאיפה שהפסקתי', value: true, cls: 'primary', esc: true }, { label: 'התחלה מחדש', value: false, cls: 'ghost' }])) {
+        state.fields = saved.fields;
+        state.nextId = Math.max(0, ...saved.fields.map((f) => f.id)) + 1;
+        savedSnap = snapshot();
+        setView(saved.view === 'edit' ? 'edit' : 'fill', false, false);
+        toast('ההתקדמות שוחזרה');
+      } else if (imported) {
         busy();
         state.fields = imported;
         setView('fill', false, false);
@@ -1330,6 +1343,7 @@ body.filling .overlay{cursor:default}
         await runDetection();
         if (state.fields.length) setView('fill', false, false);
       }
+      savedSnap = snapshot();
     } catch (err) {
       console.error(err);
       busy();
@@ -2409,6 +2423,29 @@ body.filling .overlay{cursor:default}
     dirtySince = snapshot();
     toast('הקובץ נשמר בתיקיית ההורדות');
   }
+
+  // ---------- progress autosave (this browser only, keyed by file name + size) ----------
+  // ponytail: same-name same-size PDFs share a slot; hash the bytes if that ever collides
+  const progressKey = () => 'fillable:' + state.fileName + ':' + state.bytes.length;
+  let savedSnap = null;
+  function readProgress() {
+    try {
+      const p = JSON.parse(localStorage.getItem(progressKey()));
+      return p && Array.isArray(p.fields) && p.fields.length ? p : null;
+    } catch (e) { return null; }
+  }
+  function saveProgress() {
+    if (!state.bytes || !state.fields.length || savedSnap === null) return;
+    const snap = snapshot();
+    if (snap === savedSnap) return;
+    try {
+      localStorage.setItem(progressKey(), `{"t":${Date.now()},"view":${JSON.stringify(state.view)},"fields":${snap}}`);
+      savedSnap = snap;
+    } catch (e) { console.warn('autosave', e); }
+  }
+  setInterval(saveProgress, 2000);
+  document.addEventListener('visibilitychange', saveProgress);
+  window.addEventListener('pagehide', saveProgress);
 
   // warn before closing the tab with unsaved work (cleared after a successful download)
   let dirtySince = null;
